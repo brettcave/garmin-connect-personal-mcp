@@ -1,0 +1,15 @@
+# Secrets: never commit
+.env
+.env.*
+!.env.example
+*.key
+connect-personal-api-key
+connect-personal-api-bearer-token.json
+
+# Python / tooling
+__pycache__/
+*.egg-info/
+.venv/
+.pytest_cache/
+dist/
+build/

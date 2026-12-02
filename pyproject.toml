@@ -1,0 +1,23 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "garmin-personal-mcp"
+version = "0.1.0"
+description = "MCP server for your own Garmin Connect data via Garmin's official Personal API"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "mcp>=2.3,<3",
+    "garmin-connect-personal-api-python>=1.1,<2",
+]
+
+[project.scripts]
+garmin-personal-mcp = "garmin_personal_mcp.server:main"
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/garmin_personal_mcp"]
