@@ -42,8 +42,9 @@ class FakeHttp:
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, str, dict]] = []
-        self.get_queue: list[requests.Response] = []
+        self.get_queue: list[requests.Response | Exception] = []
         self.tokens: list[str] = []
+        self.delays: list[float] = []
 
     def post(self, url: str, **kwargs: Any) -> requests.Response:
         self.calls.append(("POST", url, kwargs))
@@ -54,7 +55,10 @@ class FakeHttp:
 
     def get(self, url: str, **kwargs: Any) -> requests.Response:
         self.calls.append(("GET", url, kwargs))
-        return self.get_queue.pop(0) if self.get_queue else response(200, {"ok": True})
+        result = self.get_queue.pop(0) if self.get_queue else response(200, {"ok": True})
+        if isinstance(result, Exception):
+            raise result
+        return result
 
     def close(self) -> None:
         pass
@@ -65,15 +69,21 @@ def http() -> FakeHttp:
     return FakeHttp()
 
 
-@pytest.fixture
-def server(http: FakeHttp, tmp_path):
+def make_server(http: FakeHttp, tmp_path, *, max_retries: int = 2):
     auth = PersonalApiAuthenticator(session=http, bearer_token_cache_file=tmp_path / "cache.json")
     session = GarminSession(
         authenticator=auth,
         key_resolver=lambda: "test-key",
         client_factory=lambda token: GarminPersonalApiClient(token, session=http),
+        max_retries=max_retries,
+        sleep=http.delays.append,
     )
     return build_server(session)
+
+
+@pytest.fixture
+def server(http: FakeHttp, tmp_path):
+    return make_server(http, tmp_path)
 
 
 def call(server, name: str, args: dict | None = None):
@@ -127,6 +137,70 @@ def test_401_forces_one_token_refresh(server, http):
     assert [c[0] for c in http.calls] == ["POST", "GET", "POST", "GET"]
     assert http.calls[-1][2]["headers"]["Authorization"] == f"Bearer {http.tokens[1]}"
     assert http.calls[-1][1] == f"{BASE}/hrv-service/hrv/2026-12-01"
+    assert http.delays == []
+
+
+def test_retries_transient_http_error(server, http):
+    http.get_queue += [response(503, text="unavailable"), response(200, {"ok": True})]
+    assert payload(call(server, "get_profile_settings")) == {"ok": True}
+    assert [c[0] for c in http.calls].count("GET") == 2
+    assert http.delays == [1.0]
+
+
+def test_rate_limit_retries_twice(server, http):
+    http.get_queue += [response(429), response(429), response(429)]
+    msg = error_text(call(server, "get_profile_settings"))
+    assert "rate-limiting" in msg
+    assert [c[0] for c in http.calls].count("GET") == 3
+    assert http.delays == [1.0, 2.0]
+
+
+def test_not_found_is_not_retried(server, http):
+    http.get_queue.append(response(404))
+    msg = error_text(call(server, "get_profile_settings"))
+    assert "HTTP 404" in msg
+    assert [c[0] for c in http.calls].count("GET") == 1
+    assert http.delays == []
+
+
+def test_connection_error_retries(server, http):
+    http.get_queue += [requests.ConnectionError("offline"), response(200, {"ok": True})]
+    assert payload(call(server, "get_profile_settings")) == {"ok": True}
+    assert [c[0] for c in http.calls].count("GET") == 2
+    assert http.delays == [1.0]
+
+
+def test_persistent_connection_error_is_translated(server, http):
+    http.get_queue += [requests.ConnectionError("offline") for _ in range(3)]
+    msg = error_text(call(server, "get_profile_settings"))
+    assert "Could not reach Garmin" in msg and "ConnectionError" in msg
+    assert [c[0] for c in http.calls].count("GET") == 3
+    assert http.delays == [1.0, 2.0]
+
+
+def test_timeout_is_not_retried(server, http):
+    http.get_queue.append(requests.Timeout("slow"))
+    msg = error_text(call(server, "get_profile_settings"))
+    assert "did not respond in time" in msg
+    assert [c[0] for c in http.calls].count("GET") == 1
+    assert http.delays == []
+
+
+def test_connect_timeout_is_not_retried(server, http):
+    http.get_queue.append(requests.ConnectTimeout("connect timed out"))
+    msg = error_text(call(server, "get_profile_settings"))
+    assert "did not respond in time" in msg
+    assert [c[0] for c in http.calls].count("GET") == 1
+    assert http.delays == []
+
+
+def test_zero_retries_reports_temporary_server_error(http, tmp_path):
+    http.get_queue.append(response(503))
+    srv = make_server(http, tmp_path, max_retries=0)
+    msg = error_text(call(srv, "get_profile_settings"))
+    assert "usually temporary" in msg
+    assert [c[0] for c in http.calls].count("GET") == 1
+    assert http.delays == []
 
 
 def test_persistent_401_reports_key_problem(server, http):
