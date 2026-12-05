@@ -186,6 +186,14 @@ def test_timeout_is_not_retried(server, http):
     assert http.delays == []
 
 
+def test_connect_timeout_is_not_retried(server, http):
+    http.get_queue.append(requests.ConnectTimeout("connect timed out"))
+    msg = error_text(call(server, "get_profile_settings"))
+    assert "did not respond in time" in msg
+    assert [c[0] for c in http.calls].count("GET") == 1
+    assert http.delays == []
+
+
 def test_zero_retries_reports_temporary_server_error(http, tmp_path):
     http.get_queue.append(response(503))
     srv = make_server(http, tmp_path, max_retries=0)
