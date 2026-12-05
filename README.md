@@ -132,6 +132,9 @@ Restart Claude Desktop afterwards.
 | `get_profile_settings` / `get_heart_rate_zones` | Profile and HR zones | |
 | `api_get` | Any other GET path on the Personal API | |
 
+Rate limits (HTTP 429), temporary server errors (5xx) and dropped connections
+are retried twice with backoff before an error is reported.
+
 Dates are `YYYY-MM-DD`; `today` and `yesterday` also work. Range tools default
 to the last 7 days (30 for VO2 Max and weight). Null fields and empty lists are
 removed from responses to save context.

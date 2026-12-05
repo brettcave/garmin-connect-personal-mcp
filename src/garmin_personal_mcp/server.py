@@ -16,9 +16,10 @@ import sys
 from collections.abc import Callable
 from datetime import date, timedelta
 from pathlib import Path
-from time import time
+from time import sleep as _sleep, time
 from typing import Any, TypeVar
 
+import requests
 from garmin_personal_api import (
     GarminPersonalApiClient,
     GarminPersonalApiError,
@@ -49,7 +50,7 @@ _LOGGER = logging.getLogger("garmin_personal_mcp")
 
 
 class GarminSession:
-    """Lazily authenticate, reuse one client, and retry once on HTTP 401."""
+    """Lazily authenticate, reuse one client, and retry transient failures."""
 
     def __init__(
         self,
@@ -58,11 +59,17 @@ class GarminSession:
         key_resolver: Callable[[], str] = resolve_api_key,
         client_factory: Callable[[str], GarminPersonalApiClient] = GarminPersonalApiClient,
         clock: Callable[[], float] = time,
+        max_retries: int = 2,
+        sleep: Callable[[float], None] = _sleep,
     ) -> None:
         self._authenticator = authenticator
         self._key_resolver = key_resolver
         self._client_factory = client_factory
         self._clock = clock
+        if max_retries < 0:
+            raise ValueError("max_retries must be 0 or greater")
+        self._max_retries = max_retries
+        self._sleep = sleep
         self._client: GarminPersonalApiClient | None = None
         self._expires_at = 0.0
 
@@ -82,18 +89,44 @@ class GarminSession:
 
     def call(self, operation: Callable[[GarminPersonalApiClient], T]) -> T:
         """Run ``operation`` with an authenticated client, translating errors for the model."""
-        try:
+        retryable_statuses = {429, 500, 502, 503, 504}
+        for retry in range(self._max_retries + 1):
             try:
-                return operation(self._get_client())
+                try:
+                    return operation(self._get_client())
+                except HttpError as exc:
+                    if exc.status_code != 401:
+                        raise
+                    # The token may have been revoked early; get a new one and try once more.
+                    return operation(self._get_client(force_refresh=True))
             except HttpError as exc:
-                if exc.status_code != 401:
-                    raise
-                # The token may have been revoked early; get a new one and try once more.
-                return operation(self._get_client(force_refresh=True))
-        except HttpError as exc:
-            raise ToolError(_describe_http_error(exc)) from exc
-        except GarminPersonalApiError as exc:
-            raise ToolError(_describe_library_error(exc)) from exc
+                if exc.status_code in retryable_statuses and retry < self._max_retries:
+                    attempt = retry + 1
+                    _LOGGER.warning("Retrying Garmin request (attempt %d) after HTTP %d", attempt, exc.status_code)
+                    self._sleep(min(1.0 * 2 ** (attempt - 1), 8.0))
+                    continue
+                raise ToolError(_describe_http_error(exc)) from exc
+            except requests.Timeout as exc:
+                raise ToolError(
+                    "Garmin did not respond in time. Check the network connection and try again."
+                ) from exc
+            except requests.ConnectionError as exc:
+                if retry < self._max_retries:
+                    attempt = retry + 1
+                    _LOGGER.warning(
+                        "Retrying Garmin request (attempt %d) after %s", attempt, type(exc).__name__
+                    )
+                    self._sleep(min(1.0 * 2 ** (attempt - 1), 8.0))
+                    continue
+                raise ToolError(
+                    f"Could not reach Garmin ({type(exc).__name__}). "
+                    "Check the network connection and try again."
+                ) from exc
+            except requests.RequestException as exc:
+                raise ToolError(f"Request to Garmin failed ({type(exc).__name__}).") from exc
+            except GarminPersonalApiError as exc:
+                raise ToolError(_describe_library_error(exc)) from exc
+        raise AssertionError("unreachable")
 
 
 def _describe_http_error(exc: HttpError) -> str:
@@ -117,6 +150,11 @@ def _describe_http_error(exc: HttpError) -> str:
         return f"Garmin found nothing at {path} (HTTP 404). {body}".strip()
     if exc.status_code == 429:
         return "Garmin is rate-limiting requests (HTTP 429). Wait a while and try again."
+    if exc.status_code >= 500:
+        return (
+            f"Garmin's servers returned HTTP {exc.status_code} for {path}. "
+            "This is usually temporary; try again in a few minutes."
+        )
     if exc.status_code == 400:
         return f"Garmin rejected the request to {path} (HTTP 400): {body}"
     return f"Garmin returned HTTP {exc.status_code} for {path}. {body}".strip()
