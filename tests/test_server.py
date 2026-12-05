@@ -9,8 +9,12 @@ from typing import Any
 import anyio
 import pytest
 import requests
+from garmin_personal_api import (
+    GarminPersonalApiClient,
+    GarminPersonalApiError,
+    PersonalApiAuthenticator,
+)
 from mcp.client import Client
-from garmin_personal_api import GarminPersonalApiClient, GarminPersonalApiError, PersonalApiAuthenticator
 
 from garmin_personal_mcp.server import GarminSession, _compact, build_server
 

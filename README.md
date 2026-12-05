@@ -155,7 +155,7 @@ that's the cause.
 
 ## Development
 
-CI runs the tests on Python 3.12 and 3.13.
+CI comes from the shared brettcave/CaVeAt workflows: tests on Python 3.12/3.13, plus lint on published PRs.
 
 ```bash
 uv run --group dev pytest

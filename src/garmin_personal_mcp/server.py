@@ -16,7 +16,8 @@ import sys
 from collections.abc import Callable
 from datetime import date, timedelta
 from pathlib import Path
-from time import sleep as _sleep, time
+from time import sleep as _sleep
+from time import time
 from typing import Any, TypeVar
 
 import requests
