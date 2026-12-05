@@ -155,6 +155,8 @@ that's the cause.
 
 ## Development
 
+CI runs the tests on Python 3.12 and 3.13.
+
 ```bash
 uv run --group dev pytest
 ```
