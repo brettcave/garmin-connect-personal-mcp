@@ -11,4 +11,4 @@ permissions:
 
 jobs:
   ci:
-    uses: brettcave/CaVeAt/.github/workflows/python-ci.yml@agent/2-uv-ci-lint
+    uses: brettcave/CaVeAt/.github/workflows/python-ci.yml@main
